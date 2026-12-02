@@ -362,19 +362,20 @@
     { code: 'HKD', base: 'HKD', quote: 'CNY', unit: 1, flag: '🇭🇰', name: '港币', full: '人民币兑港币', unitText: '1 港币 =' },
     { code: 'JPY', base: 'JPY', quote: 'CNY', unit: 100, flag: '🇯🇵', name: '日元', full: '人民币兑日元', unitText: '100 日元 =' },
     { code: 'GBP', base: 'GBP', quote: 'CNY', unit: 1, flag: '🇬🇧', name: '英镑', full: '人民币兑英镑', unitText: '1 英镑 =' },
-    { code: 'XAU', base: 'XAU', quote: 'CNY', unit: 1, flag: '🥇', name: '黄金', full: '黄金', unitText: '1 克 =' }
+    { code: 'XAU', base: 'XAU', quote: 'CNY', unit: 1, flag: '🥇', name: '黄金', full: '黄金', unitText: '1 克 =', direct: true },
+    { code: 'OIL', base: 'OIL', quote: 'CNY', unit: 1, flag: '🛢', name: '原油', full: '原油', unitText: '1 桶 =', direct: true, curLabel: '美元' }
   ];
 
   const API = 'https://api.frankfurter.dev/v1';
   // state.current: { date, rates:{CNY,HKD,JPY,GBP}, stale? } 来自任一可用数据源
   // state.history: { 'YYYY-MM-DD': {CNY,HKD,JPY,GBP} } 来自时间序列端点（用于曲线 & 涨跌对比，可能失败）
-  const state = { current: null, history: null, latestDay: null, prevRates: null, chart: null, refreshCount: 0, chartReady: null, historyByRange: {}, goldHistoryByRange: {}, goldDate: null, currentRange: 30, currentPair: null };
+  const state = { current: null, history: null, latestDay: null, prevRates: null, chart: null, refreshCount: 0, chartReady: null, historyByRange: {}, commodityHistory: { XAU: {}, OIL: {} }, dates: {}, currentRange: 30, currentPair: null };
 
   // 内置静态兜底数据（当所有在线数据源都不可达时使用，标注"离线缓存"）
   // 数值取自最近一次成功获取的 frankfurter.app 返回（USD=base）
   const FALLBACK_CURRENT = {
     date: '2026-08-20',
-    rates: { CNY: 6.7236, HKD: 7.8438, JPY: 158.76, GBP: 8.82, XAU: 772.5 },
+    rates: { CNY: 6.7236, HKD: 7.8438, JPY: 158.76, GBP: 8.82, XAU: 772.5, OIL: 87.6 },
     stale: true
   };
 
@@ -482,50 +483,57 @@
     return j.rates || {};
   }
 
-  // 黄金：东方财富 沪金主连（113.aum），单位人民币/克，接口带 CORS
-  const GOLD_API = 'https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=113.aum&fields1=f1,f2,f3&fields2=f51,f53&klt=101&fqt=0&end=20500101&lmt=';
-  // 拉取黄金日线，返回 ['YYYY-MM-DD,收盘价', ...]
-  async function fetchGold(lmt) {
+  // 大宗商品（东方财富 K 线，接口带 CORS）
+  // XAU = 沪金主连（人民币/克）　OIL = NYMEX原油 WTI（美元/桶）
+  const COMMODITIES = {
+    XAU: { secid: '113.aum' },
+    OIL: { secid: '102.CL00Y' }
+  };
+  const KLINE_API = 'https://push2his.eastmoney.com/api/qt/stock/kline/get?fields1=f1,f2,f3&fields2=f51,f53&klt=101&fqt=0&end=20500101';
+  // 拉取日线，返回 ['YYYY-MM-DD,收盘价', ...]
+  async function fetchKline(code, lmt) {
+    const c = COMMODITIES[code];
+    if (!c) throw new Error('unknown commodity: ' + code);
     const timeout = lmt > 2000 ? 30000 : (lmt > 400 ? 20000 : 12000);
-    const j = await fetchJSON(GOLD_API + lmt, timeout);
+    const j = await fetchJSON(`${KLINE_API}&secid=${c.secid}&lmt=${lmt}`, timeout);
     const k = j && j.data && j.data.klines;
-    if (!k || !k.length) throw new Error('gold: bad data');
+    if (!k || !k.length) throw new Error(code + ': bad data');
     return k;
   }
   // 转成与外汇历史相同的结构：{ 'YYYY-MM-DD': { XAU: 775.36 } }
-  function parseGoldKlines(klines) {
+  function parseKlines(klines, code) {
     const out = {};
     klines.forEach(line => {
       const parts = String(line).split(',');
       const d = parts[0], n = Number(parts[1]);
-      if (d && n > 0) out[d] = { XAU: n };
+      if (d && n > 0) out[d] = { [code]: n };
     });
     return out;
   }
-  // 黄金当前价 + 涨跌基准（写入 state.current.rates.XAU），失败静默降级
-  async function loadGoldSilently() {
+  // 商品当前价 + 涨跌基准（写入 state.current.rates[code]），失败静默降级
+  async function loadCommoditySilently(code) {
     try {
-      const hist = parseGoldKlines(await fetchGold(35));
+      const hist = parseKlines(await fetchKline(code, 35), code);
       const ds = Object.keys(hist).sort();
       if (!ds.length) return null;
-      if (state.current) state.current.rates.XAU = hist[ds[ds.length - 1]].XAU;
-      state.goldDate = ds[ds.length - 1];
+      if (state.current) state.current.rates[code] = hist[ds[ds.length - 1]][code];
+      state.dates[code] = ds[ds.length - 1];
       if (ds.length >= 2) {
         if (!state.prevRates) state.prevRates = {};
-        state.prevRates.XAU = hist[ds[ds.length - 2]].XAU;
+        state.prevRates[code] = hist[ds[ds.length - 2]][code];
       }
-      state.goldHistoryByRange[30] = hist;
+      state.commodityHistory[code][30] = hist;
       return hist;
     } catch (e) {
-      console.warn('gold failed (non-fatal)', e);
+      console.warn(code + ' failed (non-fatal)', e);
       return null;
     }
   }
 
   // 把 USD->X 的汇率转换成"1 外币 = X 人民币"
   function convertPair(pair, usdCny, basePerUsd) {
-    // 黄金：沪金本身就是"人民币/克"，不参与美元换算
-    if (pair.code === 'XAU') return basePerUsd != null ? basePerUsd : null;
+    // 大宗商品（黄金、原油）：本身就是最终报价，不参与美元换算
+    if (pair.direct) return basePerUsd != null ? basePerUsd : null;
     if (pair.base === 'USD') return usdCny;            // 1 USD = usdCny CNY
     if (!basePerUsd) return null;                       // 1 base = usdCny/basePerUsd CNY
     return usdCny / basePerUsd;
@@ -579,7 +587,7 @@
         <div class="rate-flag">${p.flag}</div>
         <div class="rate-info">
           <div class="rate-name">${p.full}</div>
-          <div class="rate-unit">${p.unitText} <span style="color:#1c2330;font-weight:600">${display != null ? fmt(display, decimals) : '--'}</span> 人民币</div>
+          <div class="rate-unit">${p.unitText} <span style="color:#1c2330;font-weight:600">${display != null ? fmt(display, decimals) : '--'}</span> ${p.curLabel || '人民币'}</div>
           ${holdText}
         </div>
         <div class="rate-value">
@@ -654,9 +662,9 @@
 
     // 隐藏换汇表单（防止上次残留）+ 渲染当前货币对的换汇记录列表
     hideAddFxForm();
-    // 黄金暂不提供买入记录功能，隐藏整个换汇记录区（数据结构保留，后续需要可直接启用）
+    // 商品（黄金/原油）暂不提供买入记录功能，隐藏整个换汇记录区（数据结构保留，后续需要可直接启用）
     const fxSection = document.querySelector('.fx-section');
-    if (fxSection) fxSection.style.display = pair.code === 'XAU' ? 'none' : '';
+    if (fxSection) fxSection.style.display = pair.direct ? 'none' : '';
     renderFxList(pair);
 
     await renderDetail(pair);
@@ -1047,7 +1055,7 @@
       // 2. 对每个货币对合并
       const toUpload = {};
       let totalAdded = 0, totalUpdated = 0, totalDeleted = 0, totalCleaned = 0;
-      ['USD','HKD','JPY','GBP','XAU'].forEach(c => {
+      ['USD','HKD','JPY','GBP','XAU','OIL'].forEach(c => {
         const key = 'fx_' + c;
         const local = getAllFxRecords(c);
         const remote = remoteData[key] || [];
@@ -1131,29 +1139,32 @@
     let curVal = null, curDate = null;
     if (state.current) {
       curVal = convertPair(pair, state.current.rates.CNY, state.current.rates[pair.base]);
-      // 黄金用自己的最新交易日（沪金与外汇收盘日期不同）
-      curDate = pair.code === 'XAU' ? (state.goldDate || state.current.date) : state.current.date;
+      // 商品用自己的最新交易日（沪金/WTI 与外汇收盘日期不同）
+      curDate = pair.direct ? (state.dates[pair.code] || state.current.date) : state.current.date;
     }
     if (curVal != null) {
       const disp = curVal * pair.unit;
       $('d-num').textContent = fmt(disp, decimals);
-      $('d-meta').textContent = `${pair.unitText} 人民币${curDate ? ' · 截至 ' + fmtDate(curDate) : ''}`;
+      $('d-meta').textContent = `${pair.unitText} ${pair.curLabel || '人民币'}${curDate ? ' · 截至 ' + fmtDate(curDate) : ''}`;
     } else {
       $('d-num').textContent = '--';
       $('d-meta').textContent = '当前汇率加载失败';
     }
 
     // 历史曲线：按 range 缓存，避免重复请求
-    // 黄金走东方财富独立数据源，缓存也独立（不与外汇共用的 frankfurter 数据混用）
-    const isGold = pair.code === 'XAU';
-    let history = isGold ? state.goldHistoryByRange[range] : state.historyByRange[range];
+    // 商品（黄金/原油）走东方财富独立数据源，缓存也独立（不与外汇共用的 frankfurter 数据混用）
+    const isCommodity = !!pair.direct;
+    let history = isCommodity
+      ? (state.commodityHistory[pair.code] || {})[range]
+      : state.historyByRange[range];
     if (!history || Object.keys(history).length < 2) {
-      $('d-note').textContent = `正在加载近 ${rangeLabel}${isGold ? '黄金' : ''}历史数据…`;
+      $('d-note').textContent = `正在加载近 ${rangeLabel}${isCommodity ? pair.name : ''}历史数据…`;
       try {
-        if (isGold) {
+        if (isCommodity) {
           const lmt = range >= 3650 ? 3650 : (range >= 1095 ? 1200 : (range >= 365 ? 400 : 35));
-          history = parseGoldKlines(await fetchGold(lmt));
-          state.goldHistoryByRange[range] = history;
+          history = parseKlines(await fetchKline(pair.code, lmt), pair.code);
+          if (!state.commodityHistory[pair.code]) state.commodityHistory[pair.code] = {};
+          state.commodityHistory[pair.code][range] = history;
         } else {
           history = await fetchHistory(range);
           state.historyByRange[range] = history;
@@ -1199,7 +1210,7 @@
     // 若顶部当前值缺失，用历史最后一天补上
     if (curVal == null) {
       $('d-num').textContent = fmt(lastV, decimals);
-      $('d-meta').textContent = `${pair.unitText} 人民币 · 截至 ${fmtDate(series[series.length - 1].date)}`;
+      $('d-meta').textContent = `${pair.unitText} ${pair.curLabel || '人民币'} · 截至 ${fmtDate(series[series.length - 1].date)}`;
     }
     $('d-high').textContent = fmt(high, decimals);
     $('d-low').textContent = fmt(low, decimals);
@@ -1307,7 +1318,7 @@
     // 1. 主线：拉当前汇率，立即渲染主页（核心需求）
     try {
       state.current = await fetchCurrent();
-      await loadGoldSilently(); // 黄金单独拉取，失败不影响外汇
+      await Promise.all([loadCommoditySilently('XAU'), loadCommoditySilently('OIL')]); // 商品单独拉取，失败不影响外汇
       state.refreshCount = 1;
       renderHome();
     } catch (e) {
@@ -1331,10 +1342,12 @@
       if (days.length >= 2) {
         state.history = history;
         state.historyByRange[30] = history;
-        // prevRates：用历史倒数第二天的数据作为对比（保留黄金的涨跌基准）
+        // prevRates：用历史倒数第二天的数据作为对比（保留商品的涨跌基准）
         const prevDay = days[days.length - 2];
         const prev = ratesOfDay(history[prevDay]);
-        if (state.prevRates && state.prevRates.XAU != null) prev.XAU = state.prevRates.XAU;
+        ['XAU', 'OIL'].forEach(c => {
+          if (state.prevRates && state.prevRates[c] != null) prev[c] = state.prevRates[c];
+        });
         state.prevRates = prev;
       }
     } catch (e) {
@@ -1350,7 +1363,7 @@
     $('updated').textContent = '刷新中…';
     try {
       state.current = await fetchCurrent();
-      await loadGoldSilently(); // 刷新黄金当前价
+      await Promise.all([loadCommoditySilently('XAU'), loadCommoditySilently('OIL')]); // 刷新商品当前价
       await loadHistorySilently(); // 强制重试历史
       if ($('view-home').classList.contains('active')) {
         renderHome();
