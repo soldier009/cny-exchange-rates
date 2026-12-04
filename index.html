@@ -864,6 +864,8 @@
     $('view-home').classList.add('active');
     history.replaceState({}, '', '#');
     window.scrollTo(0, 0);
+    // 详情页可能新增/修改/删除了换汇记录，返回时重算持仓与盈亏
+    if (state.current) renderHome();
   }
 
   async function showDetail(pair) {
