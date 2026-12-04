@@ -181,6 +181,22 @@
     .cloud-status { font-size: 12px; margin-top: 10px; min-height: 16px; word-break: break-all; }
     .cloud-help { font-size: 11px; color: var(--text-sub); margin-top: 12px; line-height: 1.5; }
     .cloud-toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,.8); color: #fff; padding: 8px 16px; border-radius: 8px; font-size: 12px; z-index: 200; max-width: 90vw; box-shadow: 0 4px 16px rgba(0,0,0,.3); }
+    /* 设置面板：显示货币配置 */
+    .cloud-panel { max-height: 88vh; overflow-y: auto; }
+    .cfg-title { font-size: 13px; font-weight: 600; color: var(--text); margin-top: 12px; }
+    .cfg-desc { font-size: 11px; color: var(--text-sub); margin-top: 4px; line-height: 1.5; }
+    .cfg-add-row { display: flex; gap: 6px; margin-top: 8px; }
+    .cfg-add-row input { flex: 1; width: auto; min-width: 0; margin-top: 0; }
+    .cfg-add-row select { padding: 8px 6px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; background: #fff; }
+    .cfg-add-row button { padding: 8px 12px; border: none; border-radius: 8px; background: var(--primary); color: #fff; font-size: 13px; cursor: pointer; white-space: nowrap; }
+    .cfg-msg { font-size: 11px; margin-top: 6px; min-height: 14px; color: var(--text-sub); }
+    .cfg-list { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; max-height: 180px; overflow-y: auto; }
+    .cfg-item { display: flex; align-items: center; gap: 8px; background: var(--bg); border-radius: 8px; padding: 7px 10px; font-size: 13px; }
+    .cfg-item .cfg-name { flex: 1; }
+    .cfg-item .cfg-code { color: var(--text-sub); font-size: 11px; }
+    .cfg-item .cfg-fixed { color: var(--text-sub); font-size: 11px; }
+    .cfg-item .cfg-del { background: none; border: none; color: var(--up); font-size: 12px; cursor: pointer; padding: 2px 4px; }
+    .cfg-divider { height: 1px; background: var(--border); margin: 16px 0 2px; }
     .refresh-btn.spin svg { animation: spin 1s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -233,7 +249,23 @@
     <!-- Cloud Settings Modal -->
     <div class="cloud-modal" id="cloud-modal">
       <div class="cloud-panel">
-        <h3>云同步设置</h3>
+        <h3>设置</h3>
+        <div class="cfg-title">显示的货币</div>
+        <div class="cfg-desc">输入货币代码或中文名添加（如 KRW、韩元）。单位按银行牌价惯例预填，可自行调整；没有历史数据的币种只显示当前价。</div>
+        <div class="cfg-add-row">
+          <input type="text" id="cfg-currency" list="cfg-currency-list" placeholder="KRW / 韩元" oninput="syncUnitPreset()" />
+          <datalist id="cfg-currency-list"></datalist>
+          <select id="cfg-unit" aria-label="显示单位">
+            <option value="1">1</option>
+            <option value="100">100</option>
+            <option value="1000">1000</option>
+          </select>
+          <button onclick="addCurrencyFromInput()">添加</button>
+        </div>
+        <div class="cfg-msg" id="cfg-msg"></div>
+        <div class="cfg-list" id="cfg-list"></div>
+        <div class="cfg-divider"></div>
+        <div class="cfg-title">云同步</div>
         <label>Personal Access Token（需 gist 权限）</label>
         <input type="password" id="cloud-token" placeholder="ghp_xxx..." />
         <label>Gist ID（首次留空，自动创建后显示在此）</label>
@@ -357,14 +389,87 @@
   // ============ Config ============
   // frankfurter.app: 1 unit of `base` = X units of `quote`
   // 我们以"1 外币 = X 人民币"对外展示（日元特殊：100 日元 = X 人民币）
-  const PAIRS = [
-    { code: 'USD', base: 'USD', quote: 'CNY', unit: 1, flag: '🇺🇸', name: '美元', full: '人民币兑美元', unitText: '1 美元 =' },
-    { code: 'HKD', base: 'HKD', quote: 'CNY', unit: 1, flag: '🇭🇰', name: '港币', full: '人民币兑港币', unitText: '1 港币 =' },
-    { code: 'JPY', base: 'JPY', quote: 'CNY', unit: 100, flag: '🇯🇵', name: '日元', full: '人民币兑日元', unitText: '100 日元 =' },
-    { code: 'GBP', base: 'GBP', quote: 'CNY', unit: 1, flag: '🇬🇧', name: '英镑', full: '人民币兑英镑', unitText: '1 英镑 =' },
+  // 内置货币对照表：仅用于"输入代码/中文名添加"时的名称、图标、单位预填，不在界面全量罗列
+  // unit 按银行牌价惯例预填：大币种按 1，小面值币种按 100（用户添加时可自行改）
+  const CURRENCY_CATALOG = {
+    USD: { name: '美元', flag: '🇺🇸', unit: 1, alias: ['美金'] },
+    HKD: { name: '港币', flag: '🇭🇰', unit: 1, alias: ['港元'] },
+    JPY: { name: '日元', flag: '🇯🇵', unit: 100, alias: ['日币'] },
+    GBP: { name: '英镑', flag: '🇬🇧', unit: 1 },
+    EUR: { name: '欧元', flag: '🇪🇺', unit: 1 },
+    AUD: { name: '澳元', flag: '🇦🇺', unit: 1, alias: ['澳大利亚元', '澳币'] },
+    CAD: { name: '加元', flag: '🇨🇦', unit: 1, alias: ['加拿大元'] },
+    CHF: { name: '瑞士法郎', flag: '🇨🇭', unit: 1, alias: ['瑞郎'] },
+    SGD: { name: '新加坡元', flag: '🇸🇬', unit: 1, alias: ['新元', '坡币'] },
+    NZD: { name: '新西兰元', flag: '🇳🇿', unit: 1, alias: ['纽币'] },
+    KRW: { name: '韩元', flag: '🇰🇷', unit: 100, alias: ['韩币'] },
+    TWD: { name: '新台币', flag: '🇹🇼', unit: 1, alias: ['台币'] },
+    THB: { name: '泰铢', flag: '🇹🇭', unit: 100 },
+    MYR: { name: '林吉特', flag: '🇲🇾', unit: 1, alias: ['马币', '马来西亚林吉特'] },
+    MOP: { name: '澳门元', flag: '🇲🇴', unit: 100, alias: ['葡币'] },
+    RUB: { name: '卢布', flag: '🇷🇺', unit: 100, alias: ['俄罗斯卢布'] },
+    INR: { name: '印度卢比', flag: '🇮🇳', unit: 100, alias: ['卢比'] },
+    PHP: { name: '菲律宾比索', flag: '🇵🇭', unit: 100, alias: ['比索'] },
+    IDR: { name: '印尼盾', flag: '🇮🇩', unit: 100, alias: ['印尼卢比'] },
+    VND: { name: '越南盾', flag: '🇻🇳', unit: 100, alias: ['越南币'] },
+    SEK: { name: '瑞典克朗', flag: '🇸🇪', unit: 100, alias: ['克朗'] },
+    NOK: { name: '挪威克朗', flag: '🇳🇴', unit: 100 },
+    DKK: { name: '丹麦克朗', flag: '🇩🇰', unit: 100 },
+    CZK: { name: '捷克克朗', flag: '🇨🇿', unit: 100 },
+    PLN: { name: '波兰兹罗提', flag: '🇵🇱', unit: 100 },
+    HUF: { name: '匈牙利福林', flag: '🇭🇺', unit: 100 },
+    TRY: { name: '土耳其里拉', flag: '🇹🇷', unit: 100 },
+    ZAR: { name: '南非兰特', flag: '🇿🇦', unit: 100 },
+    MXN: { name: '墨西哥比索', flag: '🇲🇽', unit: 100 },
+    BRL: { name: '巴西雷亚尔', flag: '🇧🇷', unit: 100 },
+    AED: { name: '阿联酋迪拉姆', flag: '🇦🇪', unit: 100, alias: ['迪拉姆'] },
+    SAR: { name: '沙特里亚尔', flag: '🇸🇦', unit: 100, alias: ['里亚尔'] }
+  };
+
+  // 大宗商品：固定显示，不参与增删
+  const COMMODITY_PAIRS = [
     { code: 'XAU', base: 'XAU', quote: 'CNY', unit: 1, flag: '🥇', name: '黄金', full: '黄金', unitText: '1 克 =', direct: true },
     { code: 'OIL', base: 'OIL', quote: 'CNY', unit: 1, flag: '🛢', name: '原油', full: '原油', unitText: '1 桶 =', direct: true, curLabel: '美元' }
   ];
+
+  // 首次使用的默认货币对（用户可自行删除；配置独立存储，不影响换汇记录）
+  const DEFAULT_PAIR_CONFIG = [
+    { code: 'USD', name: '美元', flag: '🇺🇸', unit: 1 },
+    { code: 'HKD', name: '港币', flag: '🇭🇰', unit: 1 },
+    { code: 'JPY', name: '日元', flag: '🇯🇵', unit: 100 },
+    { code: 'GBP', name: '英镑', flag: '🇬🇧', unit: 1 }
+  ];
+  const PAIR_STORE_KEY = 'fx_pairs';
+
+  function readPairConfig() {
+    try {
+      const raw = localStorage.getItem(PAIR_STORE_KEY);
+      if (raw === null) {
+        localStorage.setItem(PAIR_STORE_KEY, JSON.stringify(DEFAULT_PAIR_CONFIG));
+        return DEFAULT_PAIR_CONFIG.map(x => ({ ...x }));
+      }
+      const arr = JSON.parse(raw);
+      if (!Array.isArray(arr)) return DEFAULT_PAIR_CONFIG.map(x => ({ ...x }));
+      return arr
+        .filter(x => x && typeof x.code === 'string' && /^[A-Z]{2,5}$/.test(x.code))
+        .map(x => ({ code: x.code, name: x.name || x.code, flag: x.flag || '💱', unit: Number(x.unit) > 0 ? Number(x.unit) : 1 }));
+    } catch (e) {
+      return DEFAULT_PAIR_CONFIG.map(x => ({ ...x }));
+    }
+  }
+  function savePairConfig(cfg) {
+    localStorage.setItem(PAIR_STORE_KEY, JSON.stringify(cfg));
+  }
+  // 当前首页展示的货币对 = 用户配置（顺序即展示顺序）+ 固定商品
+  function getPairs() {
+    const list = readPairConfig().map(c => ({
+      code: c.code, base: c.code, quote: 'CNY', unit: c.unit,
+      flag: c.flag, name: c.name,
+      full: `人民币兑${c.name}`,
+      unitText: `${c.unit} ${c.name} =`
+    }));
+    return list.concat(COMMODITY_PAIRS);
+  }
 
   const API = 'https://api.frankfurter.dev/v1';
   // state.current: { date, rates:{CNY,HKD,JPY,GBP}, stale? } 来自任一可用数据源
@@ -422,9 +527,30 @@
     }
   }
 
-  // 当前汇率：尝试多个免费数据源，任一成功即用；全部失败则用静态兜底
-  // 统一输出格式：{ date:'YYYY-MM-DD', rates:{CNY,HKD,JPY,GBP}, stale?:bool }
+  // 当前需要取数的货币代码：人民币 + 各用户货币对的基准货币（USD 为接口基准，无需单独取）
+  function neededCurrencyCodes() {
+    const set = new Set(['CNY']);
+    getPairs().forEach(p => {
+      if (!p.direct && p.base !== 'USD') set.add(p.base);
+    });
+    return Array.from(set);
+  }
+  // 从数据源结果中挑出需要的币种，统一转成 { CODE: number }
+  function pickRates(src, codes, lower) {
+    const out = {};
+    if (!src) return out;
+    codes.forEach(c => {
+      const v = src[lower ? c.toLowerCase() : c];
+      if (typeof v === 'number' && isFinite(v) && v > 0) out[c] = v;
+    });
+    return out;
+  }
+
+  // 当前汇率：多源合并（各源覆盖币种不同，逐币种取首个可用值）；CNY 全部失败才用静态兜底
+  // 统一输出格式：{ date:'YYYY-MM-DD', ts?, rates:{CNY,HKD,...}, stale?:bool }
   async function fetchCurrent() {
+    const codes = neededCurrencyCodes();
+    const symbols = codes.filter(c => c !== 'USD').join(',');
     const sources = [
       // 1) exchangerate.fun（每小时更新市场汇率，无 key，公益 10 年承诺）
       async () => {
@@ -432,55 +558,78 @@
         if (!j || !j.rates || !j.rates.CNY) throw new Error('exchangerate.fun: bad data');
         const ts = (j.timestamp || Date.now() / 1000);
         const date = toCNDate(new Date(ts * 1000));
-        return { date, ts, rates: { CNY: j.rates.CNY, HKD: j.rates.HKD, JPY: j.rates.JPY, GBP: j.rates.GBP } };
+        return { date, ts, rates: pickRates(j.rates, codes) };
       },
-      // 2) frankfurter.dev（欧洲央行中间价，无 key，也用于历史曲线）
+      // 2) frankfurter.dev（欧洲央行中间价，无 key，也用于历史曲线；仅覆盖主要币种）
       async () => {
-        const j = await fetchJSON(`${API}/latest?base=USD&symbols=CNY,HKD,JPY,GBP`, 9000);
+        const j = await fetchJSON(`${API}/latest?base=USD&symbols=${symbols}`, 9000);
         if (!j || !j.rates || !j.rates.CNY) throw new Error('frankfurter: bad data');
-        return { date: j.date, rates: { CNY: j.rates.CNY, HKD: j.rates.HKD, JPY: j.rates.JPY, GBP: j.rates.GBP } };
+        return { date: j.date, rates: pickRates(j.rates, codes) };
       },
-      // 2) open.er-api.com（无 key）
+      // 3) open.er-api.com（无 key）
       async () => {
         const j = await fetchJSON('https://open.er-api.com/v1/latest/quotes/USD.json', 9000);
         if (!j || !j.rates || !j.rates.CNY) throw new Error('er-api: bad data');
         const date = (j.date_update || j.time_last_update_utc || '').slice(0, 10) || todayISO();
-        return { date, rates: { CNY: j.rates.CNY, HKD: j.rates.HKD, JPY: j.rates.JPY, GBP: j.rates.GBP } };
+        return { date, rates: pickRates(j.rates, codes) };
       },
-      // 3) jsdelivr 上的 fawazahmed0 currency-api 静态文件
+      // 4) jsdelivr 上的 fawazahmed0 currency-api 静态文件（覆盖 150+ 币种，字段为小写）
       async () => {
         const j = await fetchJSON('https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json', 9000);
         if (!j || !j.usd || !j.usd.cny) throw new Error('fawaz: bad data');
         const date = (j.date || '').replace(/\//g, '-') || todayISO();
-        return { date, rates: { CNY: j.usd.cny, HKD: j.usd.hkd, JPY: j.usd.jpy, GBP: j.usd.gbp } };
+        return { date, rates: pickRates(j.usd, codes, true) };
       },
-      // 4) floatrates daily
+      // 5) floatrates daily（字段为小写，每项是对象）
       async () => {
         const j = await fetchJSON('https://www.floatrates.com/daily/usd.json', 9000);
-        if (!j || !j.cny) throw new Error('floatrates: bad data');
+        if (!j || !j.cny || typeof j.cny.rate !== 'number') throw new Error('floatrates: bad data');
+        const rates = {};
+        codes.forEach(c => {
+          const item = j[c.toLowerCase()];
+          if (item && typeof item.rate === 'number' && item.rate > 0) rates[c] = item.rate;
+        });
         const date = (j.cny.date || todayISO()).slice(0, 10);
-        return { date, rates: { CNY: j.cny.rate, HKD: j.hkd.rate, JPY: j.jpy.rate, GBP: j.gbp ? j.gbp.rate : null } };
+        return { date, rates };
       }
     ];
 
-    let lastErr = null;
+    const acc = {};
+    let date = null, ts = null, lastErr = null;
+    const missing = () => codes.some(c => acc[c] == null);
     for (const src of sources) {
+      if (!missing()) break;
       try {
         const r = await src();
-        if (r && r.rates && r.rates.CNY && r.rates.HKD && r.rates.JPY) return r;
+        if (!r || !r.rates) continue;
+        Object.keys(r.rates).forEach(k => {
+          if (acc[k] == null) acc[k] = r.rates[k];
+        });
+        if (!date && r.date) date = r.date;
+        if (!ts && r.ts) ts = r.ts;
       } catch (e) { lastErr = e; }
     }
-    // 全部失败：返回静态兜底
-    return Object.assign({}, FALLBACK_CURRENT, { _err: lastErr ? lastErr.message : 'all sources failed' });
+    // 人民币都拿不到才算整体失败
+    if (acc.CNY == null) {
+      return Object.assign({}, FALLBACK_CURRENT, { _err: lastErr ? lastErr.message : 'all sources failed' });
+    }
+    return { date: date || todayISO(), ts, rates: acc };
   }
 
-  // 历史时间序列：仅 frankfurter 支持，失败返回 null（详情页降级提示）
+  // 历史时间序列：仅 frankfurter 支持；含其不支持的币种时回退到默认币种，保证主线曲线可用
   async function fetchHistory(days = 35) {
     const today = todayISO();
     const from = addDays(today, -days);
     const timeout = days > 2000 ? 30000 : (days > 400 ? 20000 : 9000);
-    const j = await fetchJSON(`${API}/${from}..${today}?base=USD&symbols=CNY,HKD,JPY,GBP`, timeout);
-    return j.rates || {};
+    const endpoint = (syms) => `${API}/${from}..${today}?base=USD&symbols=${syms}`;
+    const wanted = neededCurrencyCodes().filter(c => c !== 'USD');
+    try {
+      const j = await fetchJSON(endpoint(wanted.join(',')), timeout);
+      return j.rates || {};
+    } catch (e) {
+      const j = await fetchJSON(endpoint('CNY,HKD,JPY,GBP'), timeout);
+      return j.rates || {};
+    }
   }
 
   // 大宗商品（东方财富 K 线，接口带 CORS）
@@ -567,7 +716,7 @@
   // 给定一日 USD 三元组，返回各货币对当前值
   function ratesOfDay(pairRates) {
     const out = {};
-    PAIRS.forEach(p => {
+    getPairs().forEach(p => {
       out[p.code] = convertPair(p, pairRates.CNY, pairRates[p.base]);
     });
     return out;
@@ -581,7 +730,7 @@
     const cur = ratesOfDay(state.current.rates);
     const prev = state.prevRates || {};
 
-    PAIRS.forEach(p => {
+    getPairs().forEach(p => {
       const val = cur[p.code];
       const display = val != null ? val * p.unit : null;
       const decimals = 4;
@@ -950,7 +1099,139 @@
     $('cloud-token').value = localStorage.getItem('fx_cloud_token') || '';
     $('cloud-gist-id').value = localStorage.getItem('fx_cloud_gist_id') || '';
     $('cloud-status').textContent = '';
+    const msg = $('cfg-msg');
+    if (msg) { msg.textContent = ''; msg.style.color = 'var(--text-sub)'; }
+    renderPairSettings();
     $('cloud-modal').classList.add('show');
+  }
+
+  // ============ 货币对显示配置 ============
+  function renderPairSettings() {
+    const list = $('cfg-list');
+    if (!list) return;
+    list.innerHTML = '';
+    readPairConfig().forEach(c => {
+      const el = document.createElement('div');
+      el.className = 'cfg-item';
+      el.innerHTML = `<span>${c.flag}</span><span class="cfg-name">${c.name} <span class="cfg-code">${c.code} · 每 ${c.unit} 单位</span></span><button class="cfg-del">删除</button>`;
+      el.querySelector('.cfg-del').onclick = () => removeCurrency(c.code);
+      list.appendChild(el);
+    });
+    COMMODITY_PAIRS.forEach(c => {
+      const el = document.createElement('div');
+      el.className = 'cfg-item';
+      el.innerHTML = `<span>${c.flag}</span><span class="cfg-name">${c.name} <span class="cfg-code">${c.code}</span></span><span class="cfg-fixed">固定显示</span>`;
+      list.appendChild(el);
+    });
+    // 输入补全候选（仅提示，不在界面罗列）
+    const dl = $('cfg-currency-list');
+    if (dl) {
+      dl.innerHTML = '';
+      Object.keys(CURRENCY_CATALOG).forEach(code => {
+        const o = document.createElement('option');
+        o.value = `${CURRENCY_CATALOG[code].name} ${code}`;
+        dl.appendChild(o);
+      });
+    }
+  }
+  // 解析用户输入：支持代码（KRW）或中文名/别名（韩元）
+  function parseCurrencyInput(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return null;
+    const m = s.match(/[A-Za-z]{2,5}/);
+    if (m) {
+      const code = m[0].toUpperCase();
+      return { code, meta: CURRENCY_CATALOG[code] || null };
+    }
+    const found = Object.keys(CURRENCY_CATALOG).find(code => {
+      const c = CURRENCY_CATALOG[code];
+      return c.name === s || (c.alias || []).indexOf(s) >= 0 || c.name.indexOf(s) >= 0 || s.indexOf(c.name) >= 0;
+    });
+    return found ? { code: found, meta: CURRENCY_CATALOG[found] } : null;
+  }
+  // 输入时按内置对照表预填单位（银行牌价惯例），用户仍可手动改
+  function syncUnitPreset() {
+    const parsed = parseCurrencyInput($('cfg-currency').value);
+    const sel = $('cfg-unit');
+    if (!sel) return;
+    sel.value = parsed && parsed.meta ? String(parsed.meta.unit) : '1';
+  }
+  // 未收录的币种先确认数据源是否支持，避免添加后一直显示 --
+  async function isCurrencySupported(code) {
+    try {
+      const j = await fetchJSON('https://api.exchangerate.fun/latest?base=USD', 9000);
+      return !!(j && j.rates && j.rates[code] != null);
+    } catch (e) {
+      try {
+        const j = await fetchJSON('https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json', 9000);
+        return !!(j && j.usd && j.usd[code.toLowerCase()] != null);
+      } catch (e2) {
+        return true; // 校验请求失败不阻塞，交给后续取数
+      }
+    }
+  }
+  // 添加后重新取数并刷新首页
+  async function refreshRatesForPairs() {
+    try {
+      state.current = await fetchCurrent();
+      renderHome();
+      loadHistorySilently().then(() => { if (state.prevRates) renderHome(); });
+    } catch (e) { /* 静默 */ }
+  }
+  async function addCurrencyFromInput() {
+    const parsed = parseCurrencyInput($('cfg-currency').value);
+    const msg = $('cfg-msg');
+    if (!parsed) {
+      msg.textContent = '请输入货币代码或中文名，例如 KRW、韩元';
+      msg.style.color = 'var(--up)';
+      return;
+    }
+    const code = parsed.code;
+    const meta = parsed.meta;
+    const cfg = readPairConfig();
+    if (cfg.some(c => c.code === code) || COMMODITY_PAIRS.some(p => p.code === code)) {
+      msg.textContent = `${code} 已在显示列表中`;
+      msg.style.color = 'var(--up)';
+      return;
+    }
+    if (!meta) {
+      msg.textContent = '正在校验该货币是否支持…';
+      msg.style.color = 'var(--text-sub)';
+      const ok = await isCurrencySupported(code);
+      if (!ok) {
+        msg.textContent = `数据源暂不支持 ${code}，请换个代码试试`;
+        msg.style.color = 'var(--up)';
+        return;
+      }
+    }
+    const unit = Number($('cfg-unit').value) || 1;
+    cfg.push({ code, name: meta ? meta.name : code, flag: meta ? meta.flag : '💱', unit });
+    savePairConfig(cfg);
+    $('cfg-currency').value = '';
+    $('cfg-unit').value = '1';
+    renderPairSettings();
+    msg.textContent = `已添加 ${meta ? meta.name : code}，正在获取汇率…`;
+    msg.style.color = 'var(--text-sub)';
+    await refreshRatesForPairs();
+    msg.textContent = `已添加 ${meta ? meta.name : code}`;
+    msg.style.color = 'var(--down)';
+  }
+  function removeCurrency(code) {
+    const cfg = readPairConfig();
+    const item = cfg.find(c => c.code === code);
+    if (!item) return;
+    const hasRecords = getAllFxRecords(code).some(r => !r.deleted);
+    const extra = hasRecords ? '\n\n该货币下已有的换汇记录会保留，重新添加后仍可查看。' : '';
+    if (!confirm(`确定从首页移除「${item.name} ${code}」的汇率显示吗？${extra}`)) return;
+    savePairConfig(cfg.filter(c => c.code !== code));
+    renderPairSettings();
+    const msg = $('cfg-msg');
+    if (msg) {
+      msg.textContent = `${item.name} 已从首页移除`;
+      msg.style.color = 'var(--text-sub)';
+    }
+    renderHome();
+    if (state.currentPair && state.currentPair.code === code) showHome();
   }
   function closeSettings() {
     $('cloud-modal').classList.remove('show');
@@ -1077,10 +1358,19 @@
           }
         }
       }
-      // 2. 对每个货币对合并
+      // 2. 对每个货币对合并（范围 = 本地所有 fx_ 记录 + 云端已有记录，避免已从首页移除的货币丢数据）
       const toUpload = {};
       let totalAdded = 0, totalUpdated = 0, totalDeleted = 0, totalCleaned = 0;
-      ['USD','HKD','JPY','GBP','XAU','OIL'].forEach(c => {
+      const codes = new Set();
+      for (let i = 0; i < localStorage.length; i++) {
+        const m = /^fx_([A-Z]{2,5})$/.exec(localStorage.key(i) || '');
+        if (m) codes.add(m[1]);
+      }
+      Object.keys(remoteData).forEach(k => {
+        const m = /^fx_([A-Z]{2,5})$/.exec(k);
+        if (m) codes.add(m[1]);
+      });
+      codes.forEach(c => {
         const key = 'fx_' + c;
         const local = getAllFxRecords(c);
         const remote = remoteData[key] || [];
@@ -1179,9 +1469,15 @@
     // 历史曲线：按 range 缓存，避免重复请求
     // 商品（黄金/原油）走东方财富独立数据源，缓存也独立（不与外汇共用的 frankfurter 数据混用）
     const isCommodity = !!pair.direct;
+    let historyFetchFailed = false;
     let history = isCommodity
       ? (state.commodityHistory[pair.code] || {})[range]
       : state.historyByRange[range];
+    // 缓存里没有该币种的数据（例如刚添加的新币种）时，视为无历史，重新按当前配置取数
+    if (!isCommodity && history && pair.base !== 'USD') {
+      const hasBase = Object.keys(history).some(d => history[d] && history[d][pair.base] != null);
+      if (!hasBase) history = null;
+    }
     if (!history || Object.keys(history).length < 2) {
       $('d-note').textContent = `正在加载近 ${rangeLabel}${isCommodity ? pair.name : ''}历史数据…`;
       try {
@@ -1206,6 +1502,7 @@
         }
       } catch (e) {
         history = null;
+        historyFetchFailed = true;
       }
     }
 
@@ -1213,7 +1510,10 @@
       $('d-high').textContent = '--';
       $('d-low').textContent = '--';
       $('d-diff').textContent = '--';
-      $('d-note').textContent = '⚠️ 历史曲线数据暂时无法获取（接口超时或被拦截）。当前汇率可正常显示，请稍后重试。';
+      const lacksPair = !history || Object.keys(history).every(d => !history[d] || history[d][pair.base] == null);
+      $('d-note').textContent = historyFetchFailed
+        ? '⚠️ 历史曲线数据暂时无法获取（接口超时或被拦截）。当前汇率可正常显示，请稍后重试。'
+        : (lacksPair ? '该币种暂无公开历史行情，仅显示当前汇率。' : '⚠️ 历史数据不足，无法绘制曲线。');
       if (state.chart) { state.chart.destroy(); state.chart = null; }
       const box = document.querySelector('.chart-box');
       box.innerHTML = '<div class="empty" style="height:100%;display:flex;align-items:center;justify-content:center;">暂无历史数据</div><canvas id="chart" style="display:none"></canvas>';
@@ -1229,7 +1529,7 @@
     }).filter(x => x.value != null);
 
     if (series.length < 2) {
-      $('d-note').textContent = '⚠️ 该货币对历史数据不足，无法绘制曲线。';
+      $('d-note').textContent = '该币种暂无公开历史行情，仅显示当前汇率。';
       return;
     }
 
@@ -1419,7 +1719,7 @@
   window.addEventListener('hashchange', () => {
     const code = location.hash.replace('#', '').toUpperCase();
     if (!code) { showHome(); return; }
-    const pair = PAIRS.find(p => p.code === code);
+    const pair = getPairs().find(p => p.code === code);
     if (pair) showDetail(pair);
   });
 
@@ -1427,7 +1727,7 @@
     const code = location.hash.replace('#', '').toUpperCase();
     init().then(() => {
       if (code) {
-        const pair = PAIRS.find(p => p.code === code);
+        const pair = getPairs().find(p => p.code === code);
         if (pair) showDetail(pair);
       }
       // 首次加载自动云同步一次（静默，有变化或失败才提示）
