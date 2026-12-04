@@ -70,6 +70,13 @@
     .rate-name { font-size: 15px; font-weight: 600; }
     .rate-unit { font-size: 12px; color: var(--text-sub); margin-top: 2px; }
     .rate-hold { font-size: 11px; color: var(--primary); margin-top: 4px; font-weight: 500; }
+    /* 持仓盈亏合计卡 */
+    .hold-card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.04); }
+    .hold-card .hold-title { font-size: 12px; color: var(--text-sub); margin-bottom: 6px; }
+    .hold-card .hold-row { display: flex; justify-content: space-between; font-size: 13px; line-height: 1.8; }
+    .hold-card .hold-row span:first-child { color: var(--text-sub); }
+    .hold-card .hold-row span:last-child { font-weight: 600; }
+    .hold-note { font-size: 11px; color: var(--text-sub); margin-top: 4px; }
     .rate-value { text-align: right; }
     .rate-num { font-size: 20px; font-weight: 700; letter-spacing: .5px; }
     .rate-change { font-size: 12px; margin-top: 2px; }
@@ -227,6 +234,7 @@
 
       <div class="main">
         <div id="banner" class="banner" style="display:none;"></div>
+        <div id="hold-summary" class="hold-card" style="display:none;"></div>
         <div id="rate-list">
           <!-- skeleton -->
           <div class="rate-card">
@@ -749,13 +757,21 @@
         changeText = `${arrow} ${Math.abs(diff).toFixed(decimals)} (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)`;
       }
 
-      // 计算持有外币余额（购汇合计 - 结汇合计，不小于0；超结汇显示0）
-      const fxRecs = getFxRecords(p.code);
-      const bT = fxRecs.filter(r => r.dir !== 'sell').reduce((s, r) => s + Number(r.amount), 0);
-      const sT = fxRecs.filter(r => r.dir === 'sell').reduce((s, r) => s + Number(r.amount), 0);
-      const hold = Math.max(bT - sT, 0);
-      const holdCny = val != null ? hold * val : 0;
-      const holdText = hold > 0 ? `<div class="rate-hold">持有 ${hold.toFixed(2)} ${p.name} ≈ ${holdCny.toFixed(2)} 人民币</div>` : '';
+      // 持有外币余额与浮动盈亏（移动加权平均成本）
+      const holdInfo = p.direct ? null : calcHoldings(p.code);
+      let holdText = '';
+      if (holdInfo && holdInfo.qty > 0) {
+        const holdCny = val != null ? holdInfo.qty * val : null;
+        let plText = '';
+        if (holdCny != null && holdInfo.cost > 0) {
+          const pl = holdCny - holdInfo.cost;
+          const pct = (pl / holdInfo.cost) * 100;
+          const cls = pl > 0 ? 'change-up' : (pl < 0 ? 'change-down' : '');
+          const sign = pl >= 0 ? '+' : '−';
+          plText = ` · <span class="${cls}">${pl >= 0 ? '浮盈' : '浮亏'} ${sign}${Math.abs(pl).toFixed(2)}（${sign}${Math.abs(pct).toFixed(2)}%）</span>`;
+        }
+        holdText = `<div class="rate-hold">持有 ${holdInfo.qty.toFixed(2)} ${p.name} ≈ ${holdCny != null ? holdCny.toFixed(2) : '--'} 人民币${plText}</div>`;
+      }
 
       const card = document.createElement('div');
       card.className = 'rate-card';
@@ -775,6 +791,8 @@
       list.appendChild(card);
     });
 
+    renderHoldSummary(cur);
+
     const mktStatus = isMarketOpen() ? '市场开市' : '市场休市(周末)';
     const dataTime = state.current.ts ? fmtDateTimeTs(state.current.ts) : (fmtDate(state.current.date) + ' 日线');
     $('updated').textContent = `${mktStatus} · 数据：${dataTime}${state.current.stale ? ' · 离线缓存' : ''} · 刷新 ${cnNow()} · 第${state.refreshCount}次`;
@@ -790,6 +808,35 @@
     $('banner').textContent = msg;
   }
   function hideBanner() { $('banner').style.display = 'none'; }
+
+  // 首页"外币持仓合计"卡：仅统计有记录且当前价可得的货币对
+  function renderHoldSummary(cur) {
+    const el = $('hold-summary');
+    if (!el) return;
+    let market = 0, cost = 0, has = false, skipped = 0;
+    getPairs().forEach(p => {
+      if (p.direct) return;
+      const h = calcHoldings(p.code);
+      if (h.qty <= 0 || h.cost <= 0) return;
+      const rate = cur[p.code];
+      if (rate == null) { skipped++; return; }
+      market += h.qty * rate;
+      cost += h.cost;
+      has = true;
+    });
+    if (!has) { el.style.display = 'none'; el.innerHTML = ''; return; }
+    const pl = market - cost;
+    const pct = (pl / cost) * 100;
+    const sign = pl >= 0 ? '+' : '−';
+    const cls = pl > 0 ? 'change-up' : (pl < 0 ? 'change-down' : '');
+    el.style.display = 'block';
+    el.innerHTML = `
+      <div class="hold-title">外币持仓合计</div>
+      <div class="hold-row"><span>持仓市值</span><span>${market.toFixed(2)} 人民币</span></div>
+      <div class="hold-row"><span>持仓成本</span><span>${cost.toFixed(2)} 人民币</span></div>
+      <div class="hold-row"><span>浮动盈亏</span><span class="${cls}">${pl >= 0 ? '盈利' : '亏损'} ${sign}${Math.abs(pl).toFixed(2)} 人民币（${sign}${Math.abs(pct).toFixed(2)}%）</span></div>
+      ${skipped ? `<div class="hold-note">有 ${skipped} 个持仓币种暂无当前汇率，未计入合计</div>` : ''}`;
+  }
 
   // ============ Detail ============
   // 向右滑动返回上一页（仅详情页，起点在左侧1/3，横向≥80px，纵向≤50px，耗时≤600ms）
@@ -873,6 +920,30 @@
   }
   function saveFxRecords(pairCode, arr) {
     localStorage.setItem('fx_' + pairCode, JSON.stringify(arr));
+  }
+  // 移动加权平均法计算当前持仓：购汇累加成本，结汇按当时持仓均价结转（差额计入已实现）
+  function calcHoldings(pairCode) {
+    const recs = getFxRecords(pairCode).slice().sort((a, b) =>
+      String(a.date || '').localeCompare(String(b.date || '')) || (a.mtime || 0) - (b.mtime || 0));
+    let qty = 0, cost = 0, realized = 0;
+    recs.forEach(r => {
+      const amt = Number(r.amount) || 0;
+      const rate = Number(r.rate) || 0;
+      if (amt <= 0 || rate <= 0) return;
+      if (r.dir === 'sell') {
+        if (qty <= 0) return;
+        const sold = Math.min(amt, qty);
+        const avg = cost / qty;
+        realized += sold * rate - sold * avg;
+        cost -= sold * avg;
+        qty -= sold;
+        if (qty <= 1e-9) { qty = 0; cost = 0; }
+      } else {
+        qty += amt;
+        cost += amt * rate;
+      }
+    });
+    return { qty, cost, avgRate: qty > 0 ? cost / qty : 0, realized };
   }
   function showAddFxForm() {
     const pair = state.currentPair;
@@ -999,9 +1070,8 @@
     };
     const B = calc(buys), S = calc(sells);
     const remain = B.t - S.t;
-    // 剩余金额的平均汇率 = 净人民币 / 净外币 = (购汇人民币 - 结汇人民币) / (购汇外币 - 结汇外币)
-    const netCny = B.c - S.c;
-    const remainRate = remain !== 0 ? netCny / remain : 0;
+    // 当前持仓成本按移动加权平均（与首页盈亏口径一致）
+    const hold = calcHoldings(pair.code);
     let h = '';
     if (B.t > 0) {
       // 购汇：人民币换外币，方向 人民币→外币（均价按 pair.unit 显示，日元乘100）
@@ -1011,9 +1081,22 @@
       // 结汇：外币换人民币，方向 外币→人民币（均价按 pair.unit 显示，日元乘100）
       h += `<div class="fx-summary-row" style="margin-top:4px"><span class="fx-summary-label">结汇合计</span><span class="fx-summary-value">${S.t.toFixed(2)} ${pair.name} → ${S.c.toFixed(2)} 人民币 · 均价 ${pair.unitText} ${(S.r * pair.unit).toFixed(4)}</span></div>`;
     }
-    if (remain > 0) {
-      h += `<div class="fx-summary-row" style="margin-top:4px"><span class="fx-summary-label">未结汇余额</span><span class="fx-summary-value">${remain.toFixed(2)} ${pair.name} · 成本均价 ${pair.unitText} ${(remainRate * pair.unit).toFixed(4)}</span></div>`;
+    if (hold.qty > 0) {
+      h += `<div class="fx-summary-row" style="margin-top:4px"><span class="fx-summary-label">未结汇余额</span><span class="fx-summary-value">${hold.qty.toFixed(2)} ${pair.name} · 成本均价 ${pair.unitText} ${(hold.avgRate * pair.unit).toFixed(4)}</span></div>`;
+      let curRate = null;
+      if (state.current) curRate = convertPair(pair, state.current.rates.CNY, state.current.rates[pair.base]);
+      if (curRate != null && hold.cost > 0) {
+        const mv = hold.qty * curRate;
+        const pl = mv - hold.cost;
+        const pct = (pl / hold.cost) * 100;
+        const sign = pl >= 0 ? '+' : '−';
+        const cls = pl > 0 ? 'change-up' : (pl < 0 ? 'change-down' : '');
+        h += `<div class="fx-summary-row" style="margin-top:4px"><span class="fx-summary-label">浮动盈亏</span><span class="fx-summary-value ${cls}">${pl >= 0 ? '盈利' : '亏损'} ${sign}${Math.abs(pl).toFixed(2)} 人民币（${sign}${Math.abs(pct).toFixed(2)}%）</span></div>`;
+        h += `<div class="fx-summary-row" style="margin-top:4px"><span class="fx-summary-label">当前市值</span><span class="fx-summary-value">${mv.toFixed(2)} 人民币</span></div>`;
+      }
     } else if (remain < 0) {
+      const netCny = B.c - S.c;
+      const remainRate = remain !== 0 ? netCny / remain : 0;
       h += `<div class="fx-summary-row" style="margin-top:4px"><span class="fx-summary-label">超结汇</span><span class="fx-summary-value">${Math.abs(remain).toFixed(2)} ${pair.name} · 成交均价 ${pair.unitText} ${(remainRate * pair.unit).toFixed(4)}</span></div>`;
     }
     $('fx-summary').innerHTML = h;
