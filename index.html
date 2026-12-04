@@ -510,10 +510,35 @@
     });
     return out;
   }
+  // 商品历史：优先读 GitHub Actions 生成的同域静态文件（无 CORS / 反爬问题）
+  // 读不到时回退直连东方财富（本地开发无静态文件时）
+  let commodityStaticCache = null;
+  async function fetchCommoditySeries(code) {
+    try {
+      if (!commodityStaticCache) {
+        // 按小时做 cache-buster，避免读到过久缓存
+        const bust = Math.floor(Date.now() / 3600000);
+        commodityStaticCache = (await fetchJSON('data/commodities.json?v=' + bust, 10000)) || {};
+      }
+      const item = commodityStaticCache[code];
+      if (item && item.history) {
+        const out = {};
+        Object.keys(item.history).forEach(d => {
+          const n = Number(item.history[d]);
+          if (n > 0) out[d] = { [code]: n };
+        });
+        if (Object.keys(out).length) return out;
+      }
+    } catch (e) {
+      console.warn('静态商品数据不可用，回退直连东方财富：' + e.message);
+    }
+    return null;
+  }
   // 商品当前价 + 涨跌基准（写入 state.current.rates[code]），失败静默降级
   async function loadCommoditySilently(code) {
     try {
-      const hist = parseKlines(await fetchKline(code, 35), code);
+      let hist = await fetchCommoditySeries(code);
+      if (!hist) hist = parseKlines(await fetchKline(code, 35), code);
       const ds = Object.keys(hist).sort();
       if (!ds.length) return null;
       if (state.current) state.current.rates[code] = hist[ds[ds.length - 1]][code];
@@ -1161,8 +1186,17 @@
       $('d-note').textContent = `正在加载近 ${rangeLabel}${isCommodity ? pair.name : ''}历史数据…`;
       try {
         if (isCommodity) {
-          const lmt = range >= 3650 ? 3650 : (range >= 1095 ? 1200 : (range >= 365 ? 400 : 35));
-          history = parseKlines(await fetchKline(pair.code, lmt), pair.code);
+          const need = range >= 3650 ? 3650 : (range >= 1095 ? 1200 : (range >= 365 ? 400 : 35));
+          const full = await fetchCommoditySeries(pair.code);
+          if (full) {
+            // 静态文件含完整历史，按范围截取
+            const allDays = Object.keys(full).sort();
+            const picked = allDays.slice(-need);
+            history = {};
+            picked.forEach(d => { history[d] = full[d]; });
+          } else {
+            history = parseKlines(await fetchKline(pair.code, need), pair.code);
+          }
           if (!state.commodityHistory[pair.code]) state.commodityHistory[pair.code] = {};
           state.commodityHistory[pair.code][range] = history;
         } else {
