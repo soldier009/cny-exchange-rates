@@ -139,6 +139,7 @@
     .fx-list { display: flex; flex-direction: column; gap: 6px; }
     .fx-summary { margin-top: 10px; padding: 10px; background: var(--primary-soft); border-radius: 8px; font-size: 12px; }
     .fx-summary-row { display: flex; justify-content: space-between; align-items: center; }
+    .fx-summary-row + .fx-summary-row { margin-top: 4px; }
     .fx-summary-label { color: var(--text-sub); }
     .fx-summary-value { font-weight: 600; color: var(--text); }
     .fx-item { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; background: var(--bg); border-radius: 8px; font-size: 12px; }
@@ -436,9 +437,10 @@
   };
 
   // 大宗商品：固定显示，不参与增删
+  // XAU = 沪金主连（人民币/克）　OIL = NYMEX原油 WTI（美元/桶）；secid 为东方财富行情代码
   const COMMODITY_PAIRS = [
-    { code: 'XAU', base: 'XAU', quote: 'CNY', unit: 1, flag: '🥇', name: '黄金', full: '黄金', unitText: '1 克 =', direct: true },
-    { code: 'OIL', base: 'OIL', quote: 'CNY', unit: 1, flag: '🛢', name: '原油', full: '原油', unitText: '1 桶 =', direct: true, curLabel: '美元' }
+    { code: 'XAU', base: 'XAU', quote: 'CNY', unit: 1, flag: '🥇', name: '黄金', full: '黄金', unitText: '1 克 =', direct: true, secid: '113.aum' },
+    { code: 'OIL', base: 'OIL', quote: 'CNY', unit: 1, flag: '🛢', name: '原油', full: '原油', unitText: '1 桶 =', direct: true, curLabel: '美元', secid: '102.CL00Y' }
   ];
 
   // 首次使用的默认货币对（用户可自行删除；配置独立存储，不影响换汇记录）
@@ -478,6 +480,10 @@
       unitText: `${c.unit} ${c.name} =`
     }));
     return list.concat(COMMODITY_PAIRS);
+  }
+  // 按代码找当前展示的货币对（找不到返回 null）
+  function findPair(code) {
+    return getPairs().find(p => p.code === code) || null;
   }
 
   const API = 'https://api.frankfurter.dev/v1';
@@ -628,11 +634,16 @@
     return { date: date || todayISO(), ts, rates: acc };
   }
 
+  // 按数据量决定请求超时：年限越长给的时间越多
+  function timeoutFor(count, short) {
+    return count > 2000 ? 30000 : (count > 400 ? 20000 : short);
+  }
+
   // 历史时间序列：仅 frankfurter 支持；含其不支持的币种时回退到默认币种，保证主线曲线可用
   async function fetchHistory(days = 35) {
     const today = todayISO();
     const from = addDays(today, -days);
-    const timeout = days > 2000 ? 30000 : (days > 400 ? 20000 : 9000);
+    const timeout = timeoutFor(days, 9000);
     const endpoint = (syms) => `${API}/${from}..${today}?base=USD&symbols=${syms}`;
     const wanted = neededCurrencyCodes().filter(c => c !== 'USD');
     try {
@@ -644,18 +655,13 @@
     }
   }
 
-  // 大宗商品（东方财富 K 线，接口带 CORS）
-  // XAU = 沪金主连（人民币/克）　OIL = NYMEX原油 WTI（美元/桶）
-  const COMMODITIES = {
-    XAU: { secid: '113.aum' },
-    OIL: { secid: '102.CL00Y' }
-  };
+  // 大宗商品 K 线（东方财富，接口带 CORS）：代码与 secid 见 COMMODITY_PAIRS
   const KLINE_API = 'https://push2his.eastmoney.com/api/qt/stock/kline/get?fields1=f1,f2,f3&fields2=f51,f53&klt=101&fqt=0&end=20500101';
   // 拉取日线，返回 ['YYYY-MM-DD,收盘价', ...]
   async function fetchKline(code, lmt) {
-    const c = COMMODITIES[code];
-    if (!c) throw new Error('unknown commodity: ' + code);
-    const timeout = lmt > 2000 ? 30000 : (lmt > 400 ? 20000 : 12000);
+    const c = COMMODITY_PAIRS.find(p => p.code === code);
+    if (!c || !c.secid) throw new Error('unknown commodity: ' + code);
+    const timeout = timeoutFor(lmt, 12000);
     const j = await fetchJSON(`${KLINE_API}&secid=${c.secid}&lmt=${lmt}`, timeout);
     const k = j && j.data && j.data.klines;
     if (!k || !k.length) throw new Error(code + ': bad data');
@@ -723,6 +729,11 @@
     if (pair.base === 'USD') return usdCny;            // 1 USD = usdCny CNY
     if (!basePerUsd) return null;                       // 1 base = usdCny/basePerUsd CNY
     return usdCny / basePerUsd;
+  }
+  // 当前汇率（1 单位外币 = X 人民币），拿不到返回 null
+  function currentRateOf(pair) {
+    if (!state.current) return null;
+    return convertPair(pair, state.current.rates.CNY, state.current.rates[pair.base]);
   }
 
   // 给定一日 USD 三元组，返回各货币对当前值
@@ -874,14 +885,7 @@
     $('d-title').textContent = pair.full;
     $('d-num').textContent = '加载中…';
     $('d-meta').textContent = '';
-    $('d-high').textContent = '--';
-    $('d-low').textContent = '--';
-    $('d-diff').textContent = '--';
-    $('d-note').textContent = '';
-
-    // 重置 chart-box，确保多次进出始终是干净 canvas
-    if (state.chart) { state.chart.destroy(); state.chart = null; }
-    document.querySelector('.chart-box').innerHTML = '<canvas id="chart"></canvas>';
+    resetDetailView();
 
     // 隐藏换汇表单（防止上次残留）+ 渲染当前货币对的换汇记录列表
     hideAddFxForm();
@@ -893,32 +897,38 @@
     await renderDetail(pair);
   }
 
-  async function switchRange(range) {
-    if (!state.currentPair) return;
-    state.currentRange = range;
+  // 重置详情页统计与图表（进入货币对 / 切换区间共用）
+  function resetDetailView() {
     $('d-high').textContent = '--';
     $('d-low').textContent = '--';
     $('d-diff').textContent = '--';
     $('d-note').textContent = '';
     if (state.chart) { state.chart.destroy(); state.chart = null; }
     document.querySelector('.chart-box').innerHTML = '<canvas id="chart"></canvas>';
+  }
+
+  async function switchRange(range) {
+    if (!state.currentPair) return;
+    state.currentRange = range;
+    resetDetailView();
     await renderDetail(state.currentPair, range);
   }
 
   // ============ 换汇记录（localStorage 按货币对存储）============
-  function getFxRecords(pairCode) {
-    try {
-      // 过滤掉 deleted:true 的墓碑记录（数据保留在 localStorage，仅列表不显示）
-      return JSON.parse(localStorage.getItem('fx_' + pairCode) || '[]').filter(r => !r.deleted);
-    } catch (e) { return []; }
-  }
-  // 获取全部记录（含墓碑），用于云同步
+  // 全部记录（含墓碑），用于编辑/导入/云同步
   function getAllFxRecords(pairCode) {
     try { return JSON.parse(localStorage.getItem('fx_' + pairCode) || '[]'); }
     catch (e) { return []; }
   }
+  // 列表展示用：过滤掉 deleted:true 的墓碑记录（数据保留在 localStorage）
+  function getFxRecords(pairCode) {
+    return getAllFxRecords(pairCode).filter(r => !r.deleted);
+  }
   function saveFxRecords(pairCode, arr) {
     localStorage.setItem('fx_' + pairCode, JSON.stringify(arr));
+  }
+  function newRecordId() {
+    return Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   }
   // 移动加权平均法计算当前持仓：购汇累加成本，结汇按当时持仓均价结转
   function calcHoldings(pairCode) {
@@ -960,10 +970,8 @@
     $('fx-form').style.display = 'flex';
     $('fx-date').value = todayISO();
     $('fx-dir').value = 'buy';
-    if (state.current) {
-      const v = convertPair(pair, state.current.rates.CNY, state.current.rates[pair.base]);
-      if (v != null) $('fx-rate').value = (v * pair.unit).toFixed(4);
-    }
+    const v = currentRateOf(pair);
+    if (v != null) $('fx-rate').value = (v * pair.unit).toFixed(4);
     $('fx-amount').value = '';
     $('fx-amount').placeholder = pair.name + '金额';
     $('fx-rate').placeholder = pair.unitText.replace('=', '=?');
@@ -1014,7 +1022,7 @@
       if (idx >= 0) recs[idx] = { ...recs[idx], dir, date, amount, rate, mtime: Date.now() };
     } else {
       // 新增
-      recs.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), dir, date, amount, rate, mtime: Date.now() });
+      recs.push({ id: newRecordId(), dir, date, amount, rate, mtime: Date.now() });
     }
     recs.sort((a, b) => a.date.localeCompare(b.date));
     saveFxRecords(pair.code, recs);
@@ -1086,23 +1094,22 @@
     }
     if (S.t > 0) {
       // 结汇：外币换人民币，方向 外币→人民币（均价按 pair.unit 显示，日元乘100）
-      h += `<div class="fx-summary-row" style="margin-top:4px"><span class="fx-summary-label">结汇合计</span><span class="fx-summary-value">${S.t.toFixed(2)} ${pair.name} → ${S.c.toFixed(2)} 人民币 · 均价 ${pair.unitText} ${(S.r * pair.unit).toFixed(4)}</span></div>`;
+      h += `<div class="fx-summary-row"><span class="fx-summary-label">结汇合计</span><span class="fx-summary-value">${S.t.toFixed(2)} ${pair.name} → ${S.c.toFixed(2)} 人民币 · 均价 ${pair.unitText} ${(S.r * pair.unit).toFixed(4)}</span></div>`;
     }
     if (hold.qty > 0) {
-      h += `<div class="fx-summary-row" style="margin-top:4px"><span class="fx-summary-label">未结汇余额</span><span class="fx-summary-value">${hold.qty.toFixed(2)} ${pair.name} · 成本均价 ${pair.unitText} ${(hold.avgRate * pair.unit).toFixed(4)}</span></div>`;
-      let curRate = null;
-      if (state.current) curRate = convertPair(pair, state.current.rates.CNY, state.current.rates[pair.base]);
+      h += `<div class="fx-summary-row"><span class="fx-summary-label">未结汇余额</span><span class="fx-summary-value">${hold.qty.toFixed(2)} ${pair.name} · 成本均价 ${pair.unitText} ${(hold.avgRate * pair.unit).toFixed(4)}</span></div>`;
+      const curRate = currentRateOf(pair);
       if (curRate != null && hold.cost > 0) {
         const mv = hold.qty * curRate;
         const pl = mv - hold.cost;
         const pnl = pnlParts(pl, hold.cost);
-        h += `<div class="fx-summary-row" style="margin-top:4px"><span class="fx-summary-label">浮动盈亏</span><span class="fx-summary-value ${pnl.cls}">${pl >= 0 ? '盈利' : '亏损'} ${pnl.sign}${Math.abs(pl).toFixed(2)} 人民币（${pnl.sign}${pnl.pct.toFixed(2)}%）</span></div>`;
-        h += `<div class="fx-summary-row" style="margin-top:4px"><span class="fx-summary-label">当前市值</span><span class="fx-summary-value">${mv.toFixed(2)} 人民币</span></div>`;
+        h += `<div class="fx-summary-row"><span class="fx-summary-label">浮动盈亏</span><span class="fx-summary-value ${pnl.cls}">${pl >= 0 ? '盈利' : '亏损'} ${pnl.sign}${Math.abs(pl).toFixed(2)} 人民币（${pnl.sign}${pnl.pct.toFixed(2)}%）</span></div>`;
+        h += `<div class="fx-summary-row"><span class="fx-summary-label">当前市值</span><span class="fx-summary-value">${mv.toFixed(2)} 人民币</span></div>`;
       }
     } else if (remain < 0) {
       const netCny = B.c - S.c;
       const remainRate = remain !== 0 ? netCny / remain : 0;
-      h += `<div class="fx-summary-row" style="margin-top:4px"><span class="fx-summary-label">超结汇</span><span class="fx-summary-value">${Math.abs(remain).toFixed(2)} ${pair.name} · 成交均价 ${pair.unitText} ${(remainRate * pair.unit).toFixed(4)}</span></div>`;
+      h += `<div class="fx-summary-row"><span class="fx-summary-label">超结汇</span><span class="fx-summary-value">${Math.abs(remain).toFixed(2)} ${pair.name} · 成交均价 ${pair.unitText} ${(remainRate * pair.unit).toFixed(4)}</span></div>`;
     }
     $('fx-summary').innerHTML = h;
   }
@@ -1172,7 +1179,7 @@
         if (!date || !amount || !rate || amount <= 0 || rate <= 0) { skipped++; continue; }
         const key = `${date}|${dir}|${amount}|${rate}`;
         if (keys.has(key)) { skipped++; continue; }
-        existing.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6) + i, dir, date, amount, rate, mtime: Date.now() });
+        existing.push({ id: newRecordId() + i, dir, date, amount, rate, mtime: Date.now() });
         keys.add(key);
         added++;
       }
@@ -1462,14 +1469,14 @@
       const toUpload = {};
       let totalAdded = 0, totalUpdated = 0, totalDeleted = 0, totalCleaned = 0;
       const codes = new Set();
-      for (let i = 0; i < localStorage.length; i++) {
-        const m = /^fx_([A-Z]{2,5})$/.exec(localStorage.key(i) || '');
-        if (m) codes.add(m[1]);
-      }
-      Object.keys(remoteData).forEach(k => {
-        const m = /^fx_([A-Z]{2,5})$/.exec(k);
+      const collectCodes = (keys) => keys.forEach(k => {
+        const m = /^fx_([A-Z]{2,5})$/.exec(k || '');
         if (m) codes.add(m[1]);
       });
+      const localKeys = [];
+      for (let i = 0; i < localStorage.length; i++) localKeys.push(localStorage.key(i));
+      collectCodes(localKeys);
+      collectCodes(Object.keys(remoteData));
       codes.forEach(c => {
         const key = 'fx_' + c;
         const local = getAllFxRecords(c);
@@ -1559,8 +1566,8 @@
 
     // 顶部当前汇率：优先用 state.current；没有则尝试历史最后一天
     let curVal = null, curDate = null;
-    if (state.current) {
-      curVal = convertPair(pair, state.current.rates.CNY, state.current.rates[pair.base]);
+    curVal = currentRateOf(pair);
+    if (curVal != null) {
       // 商品用自己的最新交易日（沪金/WTI 与外汇收盘日期不同）
       curDate = pair.direct ? (state.dates[pair.code] || state.current.date) : state.current.date;
     }
@@ -1751,13 +1758,18 @@
   }
 
   // ============ Init ============
+  // 拉取当前汇率 + 商品最新价（商品失败不影响外汇）
+  async function loadCurrentAndCommodities() {
+    state.current = await fetchCurrent();
+    await Promise.all(COMMODITY_PAIRS.map(p => loadCommoditySilently(p.code)));
+  }
+
   async function init() {
     // 0. 后台加载 Chart.js（多CDN容错），不阻塞首页汇率显示
     state.chartReady = loadChartJS();
     // 1. 主线：拉当前汇率，立即渲染主页（核心需求）
     try {
-      state.current = await fetchCurrent();
-      await Promise.all([loadCommoditySilently('XAU'), loadCommoditySilently('OIL')]); // 商品单独拉取，失败不影响外汇
+      await loadCurrentAndCommodities();
       state.refreshCount = 1;
       renderHome();
     } catch (e) {
@@ -1800,8 +1812,7 @@
     if (btn) btn.classList.add('spin');
     $('updated').textContent = '刷新中…';
     try {
-      state.current = await fetchCurrent();
-      await Promise.all([loadCommoditySilently('XAU'), loadCommoditySilently('OIL')]); // 刷新商品当前价
+      await loadCurrentAndCommodities();
       await loadHistorySilently(); // 强制重试历史
       if ($('view-home').classList.contains('active')) {
         renderHome();
@@ -1821,7 +1832,7 @@
   window.addEventListener('hashchange', () => {
     const code = location.hash.replace('#', '').toUpperCase();
     if (!code) { showHome(); return; }
-    const pair = getPairs().find(p => p.code === code);
+    const pair = findPair(code);
     if (pair) showDetail(pair);
   });
 
@@ -1829,7 +1840,7 @@
     const code = location.hash.replace('#', '').toUpperCase();
     init().then(() => {
       if (code) {
-        const pair = getPairs().find(p => p.code === code);
+        const pair = findPair(code);
         if (pair) showDetail(pair);
       }
       // 首次加载自动云同步一次（静默，有变化或失败才提示）
