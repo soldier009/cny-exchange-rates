@@ -195,6 +195,9 @@
     .cfg-item .cfg-name { flex: 1; }
     .cfg-item .cfg-code { color: var(--text-sub); font-size: 11px; }
     .cfg-item .cfg-fixed { color: var(--text-sub); font-size: 11px; }
+    .cfg-item .cfg-arrows { display: flex; gap: 4px; }
+    .cfg-item .cfg-arrow { width: 24px; height: 24px; padding: 0; line-height: 1; background: #fff; border: 1px solid var(--border); border-radius: 6px; color: var(--text-sub); font-size: 12px; cursor: pointer; }
+    .cfg-item .cfg-arrow:disabled { opacity: .35; cursor: default; }
     .cfg-item .cfg-del { background: none; border: none; color: var(--up); font-size: 12px; cursor: pointer; padding: 2px 4px; }
     .cfg-divider { height: 1px; background: var(--border); margin: 16px 0 2px; }
     .refresh-btn.spin svg { animation: spin 1s linear infinite; }
@@ -1110,10 +1113,18 @@
     const list = $('cfg-list');
     if (!list) return;
     list.innerHTML = '';
-    readPairConfig().forEach(c => {
+    const cfg = readPairConfig();
+    cfg.forEach((c, i) => {
       const el = document.createElement('div');
       el.className = 'cfg-item';
-      el.innerHTML = `<span>${c.flag}</span><span class="cfg-name">${c.name} <span class="cfg-code">${c.code} · 每 ${c.unit} 单位</span></span><button class="cfg-del">删除</button>`;
+      el.innerHTML = `<span>${c.flag}</span><span class="cfg-name">${c.name} <span class="cfg-code">${c.code} · 每 ${c.unit} 单位</span></span>`
+        + `<span class="cfg-arrows">`
+        + `<button class="cfg-arrow" data-dir="-1" aria-label="上移"${i === 0 ? ' disabled' : ''}>↑</button>`
+        + `<button class="cfg-arrow" data-dir="1" aria-label="下移"${i === cfg.length - 1 ? ' disabled' : ''}>↓</button>`
+        + `</span><button class="cfg-del">删除</button>`;
+      el.querySelectorAll('.cfg-arrow').forEach(b => {
+        b.onclick = () => moveCurrency(c.code, Number(b.dataset.dir));
+      });
       el.querySelector('.cfg-del').onclick = () => removeCurrency(c.code);
       list.appendChild(el);
     });
@@ -1232,6 +1243,17 @@
     }
     renderHome();
     if (state.currentPair && state.currentPair.code === code) showHome();
+  }
+  // 调整首页展示顺序：与相邻货币对调位置
+  function moveCurrency(code, dir) {
+    const cfg = readPairConfig();
+    const i = cfg.findIndex(c => c.code === code);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= cfg.length) return;
+    [cfg[i], cfg[j]] = [cfg[j], cfg[i]];
+    savePairConfig(cfg);
+    renderPairSettings();
+    renderHome();
   }
   function closeSettings() {
     $('cloud-modal').classList.remove('show');
